@@ -91,27 +91,72 @@ async function fetchClasses(calendarId, date) {
     });
 }
 
+const ENTITIES = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ' };
 const decode = s =>
-  s?.replace(/&(amp|quot|#39|#x27|lt|gt);/g, e => ({ '&amp;': '&', '&quot;': '"', '&#39;': "'", '&#x27;': "'", '&lt;': '<', '&gt;': '>' })[e]);
+  s.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (e, k) =>
+    k[0] !== '#' ? (ENTITIES[k] ?? e) : String.fromCodePoint(/^#x/i.test(k) ? parseInt(k.slice(2), 16) : Number(k.slice(1))));
 
-// The drop-in times only exist as text inside an image, so we just show the image.
-async function fetchGymImage() {
+const clock = min => `${Math.floor(min / 60) % 12 || 12}:${String(min % 60).padStart(2, '0')} ${min < 720 ? 'AM' : 'PM'}`;
+
+// "9:30", "11:00 AM", "Noon" -> minutes after midnight, plus whether AM/PM was given.
+function parseClock(text) {
+  if (/^noon$/i.test(text)) return { min: 720, meridiem: true };
+  const m = /^(\d{1,2})(?::(\d{2}))?\s*(?:([ap])\.?m\.?)?$/i.exec(text);
+  if (!m || m[1] > 12 || m[2] > 59) return null;
+  return { min: (m[1] % 12) * 60 + Number(m[2] ?? 0) + (m[3]?.toLowerCase() === 'p' ? 720 : 0), meridiem: Boolean(m[3]) };
+}
+
+// "9:30 to 11:00 AM" -> [570, 660]. The site usually puts AM/PM only on the end time,
+// so a bare start time is read as the later of AM/PM that still comes before the end.
+function parseRange(text) {
+  const parts = text.split(/\s+to\s+|\s*[-–—]\s*/i);
+  if (parts.length !== 2) return null;
+  const [start, end] = parts.map(parseClock);
+  if (!start || !end?.meridiem) return null;
+  if (start.meridiem) return [start.min, end.min];
+  return [start.min + 720 < end.min ? start.min + 720 : start.min, end.min];
+}
+
+const WEEKDAY_LINE = /^((?:mon|tues|wednes|thurs|fri|satur|sun)day):?$/i;
+const RICH_TEXT = /<div\b[^>]*data-testid="richTextElement"[^>]*>[\s\S]*?<\/div>/g;
+
+// The drop-in schedule is a Wix rich-text block: a weekday line followed by
+// "Family | 2:00 to 3:30 PM" lines or a note such as "Closed". A day runs until
+// the next weekday line or the end of its block.
+async function fetchGym(weekday) {
   const res = await request(GYM_URL);
   if (!res.ok) throw new Error(`${GYM_URL} returned HTTP ${res.status}`);
-  const tag = (await res.text()).match(/<img\b[^>]*>/g)?.find(t => /\salt="[^"]*drop[ -]?in/i.test(t));
-  if (!tag) throw new Error(`no "DROP IN" image found on ${GYM_URL}`);
-  const attr = name => decode(tag.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1]);
-  const src = attr('src');
-  if (!src?.startsWith('https://')) throw new Error(`unexpected image src: ${src}`);
-  return {
-    src,
-    srcset: attr('srcset'),
-    width: attr('width'),
-    height: attr('height'),
-    alt: attr('alt'),
-    // Wix serves the untransformed original if you drop the /v1/... suffix.
-    full: src.replace(/\/v1\/.*$/, ''),
-  };
+  const textLines = block =>
+    decode(block.replace(/<br\b[^>]*>|<\/p>/gi, '\n').replace(/<[^>]+>/g, ''))
+      .split('\n')
+      .map(l => l.replace(/​/g, '').trim())
+      .filter(Boolean);
+  const blocks = ((await res.text()).match(RICH_TEXT) ?? []).map(textLines).filter(ls => ls.some(l => WEEKDAY_LINE.test(l)));
+  if (!blocks.length) throw new Error(`no weekday drop-in schedule found on ${GYM_URL}`);
+
+  const sessions = [];
+  const notes = [];
+  for (const block of blocks) {
+    let isToday = false;
+    for (const line of block) {
+      const day = WEEKDAY_LINE.exec(line);
+      if (day) {
+        isToday = day[1].toLowerCase() === weekday.toLowerCase();
+        continue;
+      }
+      if (!isToday) continue;
+      const [, name, when] = /^(.+?)\s*\|\s*(.+)$/.exec(line) ?? [];
+      const range = when && parseRange(when);
+      // Anything we can't read as "Name | time" is shown as written.
+      if (!range) {
+        notes.push(line);
+        continue;
+      }
+      const [start, end] = range;
+      sessions.push({ name, startText: clock(start), endText: clock(end), start, end: end > start ? end : 24 * 60 });
+    }
+  }
+  return { sessions, notes };
 }
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
@@ -135,10 +180,11 @@ function renderClasses(result) {
 }
 
 function renderGym(result) {
-  if (result.status === 'rejected') return `<p class="empty">Couldn't load. See Errors below.</p>`;
-  const img = result.value;
-  return `<a href="${esc(img.full)}"><img src="${esc(img.src)}"${img.srcset ? ` srcset="${esc(img.srcset)}"` : ''} sizes="(max-width: 600px) 100vw, 600px" width="${esc(img.width)}" height="${esc(img.height)}" alt="Open gym drop-in schedule (${esc(img.alt)})"></a>
-    <p class="meta">Weekly drop-in schedule. Tap to open full size.</p>`;
+  if (result.status === 'rejected') return renderClasses(result);
+  const { sessions, notes } = result.value;
+  // A day with only a note (e.g. "Closed") shows just the note.
+  const list = sessions.length || !notes.length ? renderClasses({ value: sessions }) : '';
+  return list + notes.map(n => `<p class="empty">${esc(n)}</p>`).join('');
 }
 
 function render({ today, now, calendars, gym, errors }) {
@@ -191,7 +237,6 @@ function render({ today, now, calendars, gym, errors }) {
   .past { opacity: .4; }
   .now { background: var(--now-bg); }
   .now .name::after { content: "On now"; margin-left: 8px; font-size: .75rem; font-weight: 600; color: var(--now-fg); text-transform: uppercase; letter-spacing: .04em; }
-  img { display: block; max-width: 100%; height: auto; margin-top: 8px; border-radius: 6px; }
   .errors { padding-left: 1.2em; color: var(--err); }
   a { color: inherit; }
 </style>
@@ -232,9 +277,10 @@ function render({ today, now, calendars, gym, errors }) {
 
 const now = new Date();
 const today = new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(now);
+const weekday = new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'long' }).format(now);
 
 const [gym, ...results] = await Promise.allSettled([
-  fetchGymImage(),
+  fetchGym(weekday),
   ...CALENDARS.map(c => fetchClasses(c.calendarId, today)),
 ]);
 const calendars = CALENDARS.map((c, i) => ({ ...c, result: results[i] }));

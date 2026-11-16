@@ -7,6 +7,10 @@ const TIMEOUT_MS = 30_000;
 const PM = 'https://whitehorse.perfectmind.com/24547/Clients';
 const WIDGET_ID = '011c1070-84e5-4b2f-8e88-65a3bdd0397e';
 const GYM_URL = 'https://www.polarettes.org/open-gym';
+const GYM_SOCIAL = [
+  ['facebook', 'https://www.facebook.com/Polarettes/'],
+  ['instagram', 'https://www.instagram.com/polarettes/'],
+];
 
 // Sessions whose names match get blue text.
 const HIGHLIGHT = /motoring munchkins/i;
@@ -190,14 +194,15 @@ function renderGym(result) {
 function render({ today, now, calendars, gym, errors }) {
   const dateText = new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'long', month: 'long', day: 'numeric' }).format(now);
   const updatedText = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' }).format(now);
-  const section = (title, href, body) => `
+  // Extra links sit to the left of "source", so "source" stays at the right edge of every heading.
+  const section = (title, href, body, extra = []) => `
   <section>
-    <h2>${esc(title)} <a class="src" href="${esc(href)}">source</a></h2>
+    <h2>${esc(title)} <span class="src">${[...extra, ['source', href]].map(([label, url]) => `<a href="${esc(url)}">${esc(label)}</a>`).join('')}</span></h2>
     ${body}
   </section>`;
   const sections = calendars.map(c => section(c.title, bookingPageUrl(c.calendarId), renderClasses(c.result)));
   // Gymnastics goes right after Swimming and Ice Skating, ahead of the broader listings.
-  sections.splice(2, 0, section('Gymnastics', GYM_URL, renderGym(gym)));
+  sections.splice(2, 0, section('Gymnastics', GYM_URL, renderGym(gym), GYM_SOCIAL));
 
   return `<!doctype html>
 <html lang="en">
@@ -226,7 +231,7 @@ function render({ today, now, calendars, gym, errors }) {
   .stale { background: var(--warn-bg); color: var(--warn-fg); padding: 10px 12px; border-radius: 6px; margin-top: 16px; }
   section { margin-top: 32px; }
   h2 { display: flex; align-items: baseline; justify-content: space-between; font-size: 1.15rem; margin: 0 0 4px; padding-bottom: 6px; border-bottom: 2px solid var(--fg); }
-  h2 .src { font-size: .8rem; font-weight: 400; color: var(--muted); }
+  h2 .src { display: flex; gap: 12px; font-size: .8rem; font-weight: 400; color: var(--muted); }
   .sessions { list-style: none; margin: 0; padding: 0; }
   .sessions li { display: grid; grid-template-columns: 5.5em 1fr; gap: 12px; padding: 10px 8px; margin: 0 -8px; border-bottom: 1px solid var(--line); border-radius: 6px; }
   .time { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }

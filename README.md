@@ -2,11 +2,17 @@
 
 One page showing today's swimming, skating, recreation drop-ins and community events from the City of Whitehorse booking site, plus the Polarettes open-gym drop-in schedule.
 
+## Use it
+
+[theogibbons.github.io/whitehorse-activities](https://theogibbons.github.io/whitehorse-activities/) — today's schedule, updated every hour
+
+## Repo
+
+https://github.com/TheoGibbons/whitehorse-activities
+
+## How it works
+
 `scrape.mjs` fetches the sources and writes a static `dist/index.html`. A GitHub Action runs it every hour and publishes the result to GitHub Pages. You can't scrape from the browser because PerfectMind doesn't send CORS headers.
-
-## Run it
-
-[run it](https://theogibbons.github.io/whitehorse-activities/)
 
 ## Run locally
 
